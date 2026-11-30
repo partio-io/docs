@@ -84,6 +84,54 @@ Partio-Attribution: 87% agent
 
 These are standard [Git trailers](https://git-scm.com/docs/git-interpret-trailers) and can be parsed by any tool that reads commit messages.
 
+## Fork contributions
+
+A commit's `Partio-Checkpoint` trailer names a checkpoint stored on the `partio/checkpoints/v1` branch of the repository the contributor pushes to. For a pull request from a fork, that is the fork, so `partio explain <id>` in the upstream repository can't find the checkpoint until it is synced upstream. [`partio sync-fork`](/cli/commands#partio-sync-fork) does that sync: it fetches the fork's checkpoint branch as data, copies only the checkpoints the pull request's commits reference, and never writes to the fork.
+
+### Contributors
+
+- Keep `strategy_options.push_sessions` set to `true` (the default), so the checkpoint branch is pushed and trailers are added.
+- Push to your fork. On `git push`, partio pushes `partio/checkpoints/v1` to `origin`, which for a fork contributor is normally the fork.
+
+### Maintainers: automatic sync
+
+The partio repository ships a GitHub Actions workflow template, [`docs/workflows/partio-sync-fork.yml`](https://github.com/partio-io/cli/blob/main/docs/workflows/partio-sync-fork.yml), that runs `partio sync-fork` whenever a fork pull request is opened, updated or reopened, then pushes `partio/checkpoints/v1`.
+
+1. Copy it to `.github/workflows/partio-sync-fork.yml` in the repository that receives fork pull requests.
+2. Set `PARTIO_VERSION` at the top of the file to a partio release that ships `sync-fork`. The job refuses to run with the placeholder and never installs `@latest`.
+3. On a public repository, add an Actions event policy that explicitly allows `pull_request_target` for this workflow.
+
+<Warning>GitHub's default Actions event policy blocks `pull_request_target` on public repositories from 2026-12-02. Without an allow policy, the workflow silently never runs. Private and internal repositories are not affected.</Warning>
+
+The workflow triggers on `pull_request_target` and runs only for fork pull requests. It asks for `contents: write`, to push the checkpoint branch, and `pull-requests: read`, to list the pull request's commits. It never runs fork code: it checks out only the base repository, installs a pinned partio release, and reads the fork only as fetched git objects, which are validated before being copied.
+
+Runs share one concurrency group, so they queue rather than cancel each other. A rejected push is retried after a re-fetch and re-sync, up to three times, and is never forced. On GitHub Enterprise Server, remove `queue: max` from the workflow (it is not available there); the retry loop then guards racing pushes.
+
+### Maintainers: manual sync
+
+Without the workflow, sync a pull request by hand and push the result:
+
+```bash
+partio sync-fork https://github.com/<owner>/<repo>/pull/<n>   # or <owner>/<repo>#<n>
+git push origin partio/checkpoints/v1
+```
+
+Fetch the upstream checkpoint branch first if your local copy is behind.
+
+### Reviewers
+
+Fetch the upstream checkpoint branch, then explain the checkpoint named in a commit's trailer:
+
+```bash
+git fetch origin partio/checkpoints/v1:partio/checkpoints/v1
+git log -1 --format='%(trailers:key=Partio-Checkpoint,valueonly)' <commit>
+partio explain <id>
+```
+
+`partio explain` reads only the local branch and needs no network access, so a synced fork checkpoint resolves like a local one.
+
+If your local `partio/checkpoints/v1` has commits the upstream branch doesn't (for example unpushed checkpoints from your own work), the fetch fails as non-fast-forward. partio offers no automatic merge for this. You can still read the upstream copy without touching your local branch: `git fetch origin` updates `origin/partio/checkpoints/v1`, and `git show origin/partio/checkpoints/v1:<shard>/<rest>/metadata.json` reads a checkpoint from it.
+
 ## Strategies
 
 A **strategy** defines when and how partio captures checkpoints. Currently, one strategy is available:

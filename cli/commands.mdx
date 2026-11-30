@@ -244,6 +244,79 @@ Copies the context prompt to the system clipboard (macOS and Linux).
 
 ---
 
+## `partio sync-fork`
+
+Copy the checkpoints a fork pull request references into the local `partio/checkpoints/v1` branch, so `partio explain <id>` resolves them in the upstream repository.
+
+```bash
+partio sync-fork <pr>
+```
+
+`<pr>` is a pull request URL (`https://github.com/<owner>/<repo>/pull/<n>`, extra path segments like `/files` are fine) or `<owner>/<repo>#<n>`. Owner, repo and number come only from the URL path; the host is ignored.
+
+A commit's `Partio-Checkpoint` trailer names a checkpoint that lives on the checkpoint branch of the repository the contributor pushed to. For a fork pull request that is the fork, which upstream can't see. `sync-fork` only reads from the fork and never pushes anything.
+
+**What it does:**
+
+1. Reads the pull request's head repository and commits from the GitHub API
+2. Collects the `Partio-Checkpoint` trailer values from the commit messages (parsed with git's own trailer rules, key matched case-insensitively). Only valid 12-character lowercase hex IDs are kept, deduplicated in first-seen order
+3. Fetches the fork's `partio/checkpoints/v1` branch as data into a temporary ref under `refs/partio/sync-fork/`, which is deleted afterwards whether the run succeeds or fails
+4. Validates each referenced checkpoint and copies it unchanged into the local checkpoint branch
+5. Writes all new checkpoints in a single commit whose only parent is the local tip, with the message `sync-fork: <owner>/<repo>#<n> (<k> checkpoints)`. The fork's history never becomes a parent. When nothing is new, no commit is written (and the local branch is not created if it was missing)
+
+**Validation and conflicts:**
+
+Each checkpoint from the fork must be a directory containing a `metadata.json` whose ID matches the trailer, and every entry at any depth must be a regular file or a directory — no symlinks, submodules or executables. A checkpoint that fails validation is skipped with a warning and counted as `rejected`.
+
+A checkpoint that already exists locally is never overwritten. An identical copy is counted as `already present`; a copy with different content is counted as a conflict, a warning is printed, and the local copy is kept.
+
+**Output:**
+
+```
+synced 2, already present 0, conflicts 0, missing 1
+base repository: acme/widgets
+```
+
+`missing` counts checkpoints a trailer references that are not on the fork's checkpoint branch. `, rejected N` is appended when any checkpoint failed validation.
+
+**Nothing to sync:**
+
+These cases exit successfully with a one-line reason, before anything is fetched or written:
+
+```
+nothing to sync: acme/widgets#42 is not from a fork (head and base are both acme/widgets)
+nothing to sync: acme/widgets#42 has no head repository (the fork was deleted)
+nothing to sync: fork contrib/widgets has no partio/checkpoints/v1 branch
+nothing to sync: no commit of acme/widgets#42 carries a valid Partio-Checkpoint trailer
+```
+
+**Warnings (the sync still runs):**
+
+- The pull request has more than 250 commits. GitHub lists only the first 250, so later commits are not scanned and the summary adds `not scanned: commits 251-<total>`.
+- The pull request's base repository differs from `origin`'s owner/repo. The summary shows `base repository: <base> (origin is <origin>)`.
+
+**Environment variables:**
+
+| Variable | Description |
+|----------|-------------|
+| `GH_TOKEN` | GitHub token for API requests. Optional for public repositories |
+| `GITHUB_TOKEN` | Used when `GH_TOKEN` is not set |
+| `GITHUB_API_URL` | GitHub API root (default `https://api.github.com`); set it for GitHub Enterprise Server |
+
+Without a token, requests are unauthenticated and limited to 60 per hour. If GitHub answers with a rate-limit error (403 or 429), the command fails with a hint to set `GH_TOKEN`.
+
+**Manual sync:**
+
+```bash
+git fetch origin partio/checkpoints/v1:partio/checkpoints/v1   # if your local copy is behind
+partio sync-fork https://github.com/acme/widgets/pull/42
+git push origin partio/checkpoints/v1
+```
+
+See [Fork contributions](/core-concepts#fork-contributions) for the contributor and reviewer flow and for a GitHub Actions workflow that runs the sync automatically.
+
+---
+
 ## `partio doctor`
 
 Check partio installation health.
